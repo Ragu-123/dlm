@@ -75,8 +75,11 @@ def train(args):
     logger.log(get_parameter_count(model))
 
     # Wrap model with DDP
+    # find_unused_parameters=True because token_embeddings.weight is intentionally
+    # used outside DDP (to compute the detached x_0 target), not inside forward().
     if ddp:
-        model = DDP(model, device_ids=[local_rank] if torch.cuda.is_available() else None)
+        model = DDP(model, device_ids=[local_rank] if torch.cuda.is_available() else None,
+                    find_unused_parameters=True)
 
     # 3. Create datasets and dataloaders
     logger.log("Initializing dataloaders...")

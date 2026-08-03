@@ -77,19 +77,16 @@ class DiffusionTransformer(nn.Module):
         x_t: torch.Tensor,
         timesteps: torch.Tensor,
         x_self_cond: Optional[torch.Tensor] = None,
-        input_ids: Optional[torch.Tensor] = None
-    ):
+    ) -> torch.Tensor:
         """
+        Predict x_0 from noisy x_t at given timesteps.
+        
         x_t: (B, L, hidden_dim) - current noisy representations in embedding space
         timesteps: (B,) - current time step index
         x_self_cond: (B, L, hidden_dim) - optional self-conditioning representation
-        input_ids: (B, L) - optional token IDs to track embedding weights gradients in DDP
+        
+        Returns: pred_x_0 (B, L, hidden_dim)
         """
-        # Embed input_ids inside DDP forward pass if provided
-        x_0_emb = None
-        if input_ids is not None:
-            x_0_emb = self.embeddings.token_embeddings(input_ids)
-
         # 1. Handle self-conditioning if active
         if self.self_conditioning:
             if x_self_cond is None:
@@ -121,7 +118,4 @@ class DiffusionTransformer(nn.Module):
         x = self.ln_f(x)
         pred_x_0 = self.out_proj(x)
         
-        if input_ids is not None:
-            return pred_x_0, x_0_emb
-            
         return pred_x_0

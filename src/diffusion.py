@@ -37,14 +37,19 @@ class GaussianDiffusion:
         t: torch.Tensor,
         unwrapped_model: nn.Module
     ) -> torch.Tensor:
-        """Compute training loss (MSE of predicting x_0 directly)."""
-        # 1. Obtain clean embeddings x_0 without gradients for noising
+        """Compute training loss (MSE of predicting x_0 directly).
+        
+        The target x_0_emb is computed outside the DDP model and detached.
+        The DDP model only produces pred_x_0, ensuring ALL parameters
+        participate in a single output and receive gradients properly.
+        """
+        # 1. Obtain clean embeddings x_0 as the TARGET (no gradient needed)
         with torch.no_grad():
-            x_0_emb_no_grad = unwrapped_model.embeddings.token_embeddings(batch)
+            x_0_target = unwrapped_model.embeddings.token_embeddings(batch).detach()
             
         # 2. Forward noising process
-        noise = torch.randn_like(x_0_emb_no_grad)
-        x_t, _ = self.q_sample(x_0_emb_no_grad, t, noise)
+        noise = torch.randn_like(x_0_target)
+        x_t, _ = self.q_sample(x_0_target, t, noise)
         
         # 3. Self-conditioning setup
         x_self_cond = None
@@ -52,17 +57,15 @@ class GaussianDiffusion:
             # During training, with 50% probability, we generate self-conditioning inputs
             if torch.rand([]) < 0.5:
                 with torch.no_grad():
-                    # IMPORTANT: Use unwrapped_model (not DDP model) for the self-cond pre-pass.
-                    # Passing through DDP under no_grad() triggers DDP forward hooks but never
-                    # completes backward reduction, causing 'Expected to have finished reduction' error.
-                    pred_x_0 = unwrapped_model(x_t, t, x_self_cond=None)
-                    x_self_cond = pred_x_0.detach()
+                    # Use unwrapped_model to avoid DDP forward hooks under no_grad
+                    pred_x_0_sc = unwrapped_model(x_t, t, x_self_cond=None)
+                    x_self_cond = pred_x_0_sc.detach()
                     
-        # 4. Predict x_0 and track token embedding gradients in DDP
-        pred_x_0, x_0_emb = model(x_t, t, x_self_cond=x_self_cond, input_ids=batch)
+        # 4. Predict x_0 through DDP model (ALL params contribute to this single output)
+        pred_x_0 = model(x_t, t, x_self_cond=x_self_cond)
         
-        # Loss: mean squared error on predicted clean embedding x_0
-        loss = nn.functional.mse_loss(pred_x_0, x_0_emb)
+        # Loss: MSE between predicted and target embeddings
+        loss = nn.functional.mse_loss(pred_x_0, x_0_target)
         return loss
 
     def p_mean_variance(
