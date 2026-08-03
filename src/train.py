@@ -192,7 +192,8 @@ def train(args):
                         val_batch = val_batch.to(device)
                         with torch.amp.autocast(device_type="cuda" if device.startswith("cuda") else "cpu", enabled=use_amp):
                             t_val = torch.randint(0, diffusion.timesteps, (val_batch.shape[0],), device=device, dtype=torch.long)
-                            loss_val = diffusion.training_loss(model, val_batch, t_val, unwrapped_model)
+                            # Use unwrapped_model for validation to avoid DDP forward hooks under no_grad
+                            loss_val = diffusion.training_loss(unwrapped_model, val_batch, t_val, unwrapped_model)
                             val_loss += loss_val.item()
                 val_loss /= len(val_loader)
                 logger.log(f"--- Validation Loss at step {step}: {val_loss:.4f} ---")

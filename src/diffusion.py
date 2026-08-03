@@ -52,9 +52,10 @@ class GaussianDiffusion:
             # During training, with 50% probability, we generate self-conditioning inputs
             if torch.rand([]) < 0.5:
                 with torch.no_grad():
-                    # Predict x_0 using zero self-cond first
-                    # Forward returns only pred_x_0 since input_ids is None in self-cond pre-pass to save memory
-                    pred_x_0 = model(x_t, t, x_self_cond=None)
+                    # IMPORTANT: Use unwrapped_model (not DDP model) for the self-cond pre-pass.
+                    # Passing through DDP under no_grad() triggers DDP forward hooks but never
+                    # completes backward reduction, causing 'Expected to have finished reduction' error.
+                    pred_x_0 = unwrapped_model(x_t, t, x_self_cond=None)
                     x_self_cond = pred_x_0.detach()
                     
         # 4. Predict x_0 and track token embedding gradients in DDP
