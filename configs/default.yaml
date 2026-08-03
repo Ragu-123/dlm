@@ -1,0 +1,37 @@
+model:
+  hidden_dim: 768
+  num_heads: 12
+  num_layers: 12
+  ffn_dim: 3072
+  dropout: 0.1
+  max_seq_len: 128
+  vocab_size: 50257  # GPT-2 standard
+
+diffusion:
+  timesteps: 100
+  schedule: "cosine"        # cosine | linear
+  prediction: "x0"          # x0 (we predict clean embedding directly)
+  self_conditioning: true
+
+training:
+  batch_size: 64            # per-GPU batch size
+  learning_rate: 1.0e-4
+  weight_decay: 0.01
+  warmup_steps: 2000
+  max_steps: 200000
+  grad_clip: 1.0
+  gradient_checkpointing: true
+  mixed_precision: true     # FP16 AMP
+
+  checkpoint_every: 5000
+  log_every: 100
+  val_every: 1000
+
+data:
+  train_dir: "data/train"   # path containing train .npy shards
+  val_file: "data/test/fineweb_0051.npy" # test shard path
+  seq_len: 128
+
+sampling:
+  num_samples: 16
+  temperature: 1.0

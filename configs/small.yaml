@@ -1,0 +1,37 @@
+model:
+  hidden_dim: 512
+  num_heads: 8
+  num_layers: 12
+  ffn_dim: 2048
+  dropout: 0.1
+  max_seq_len: 128
+  vocab_size: 50257
+
+diffusion:
+  timesteps: 100
+  schedule: "cosine"
+  prediction: "x0"
+  self_conditioning: true
+
+training:
+  batch_size: 64
+  learning_rate: 1.0e-4
+  weight_decay: 0.01
+  warmup_steps: 1000
+  max_steps: 100000
+  grad_clip: 1.0
+  gradient_checkpointing: true
+  mixed_precision: true
+
+  checkpoint_every: 2000
+  log_every: 50
+  val_every: 500
+
+data:
+  train_dir: "data/train"
+  val_file: "data/test/fineweb_0051.npy"
+  seq_len: 128
+
+sampling:
+  num_samples: 16
+  temperature: 1.0

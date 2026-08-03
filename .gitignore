@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.DS_Store
+checkpoints/
+*.npy
+*.bin
+*.pt
+*.pth
+logs/
+scratch/
+
