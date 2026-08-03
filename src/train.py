@@ -193,64 +193,47 @@ def train(args):
                     f"LR: {lr:.2e} | "
                     f"Speed: {steps_per_sec:.2f} steps/s"
                 )
-                
-                # If validation is not available, track training loss for best model
-                if val_loader is None:
-                    if avg_loss < best_loss:
-                        best_loss = avg_loss
-                        save_checkpoint(
-                            model=model,
-                            optimizer=optimizer,
-                            scheduler=scheduler,
-                            step=step,
-                            loss=avg_loss,
-                            checkpoint_dir=args.checkpoint_dir,
-                            is_best=True,
-                            rank=rank
-                        )
                 step_loss = 0.0
                 start_time = time.time()
 
-            # periodic validation
-            if step % cfg.training.val_every == 0 and val_loader is not None:
-                model.eval()
-                val_loss = 0.0
-                with torch.no_grad():
-                    for val_batch in val_loader:
-                        val_batch = val_batch.to(device)
-                        with torch.amp.autocast(device_type="cuda" if device.startswith("cuda") else "cpu", enabled=use_amp):
-                            t_val = torch.randint(0, diffusion.timesteps, (val_batch.shape[0],), device=device, dtype=torch.long)
-                            # Use unwrapped_model for validation to avoid DDP forward hooks under no_grad
-                            loss_val = diffusion.training_loss(unwrapped_model, val_batch, t_val, unwrapped_model)
-                            val_loss += loss_val.item()
-                val_loss /= len(val_loader)
-                logger.log(f"--- Validation Loss at step {step}: {val_loss:.4f} ---")
+            # Checkpoint saving & best evaluation (every 200 steps)
+            if step % 200 == 0:
+                current_loss = loss.item()
+                is_best = False
                 
-                # Track best validation loss
-                if val_loss < best_loss:
-                    best_loss = val_loss
-                    save_checkpoint(
-                        model=model,
-                        optimizer=optimizer,
-                        scheduler=scheduler,
-                        step=step,
-                        loss=val_loss,
-                        checkpoint_dir=args.checkpoint_dir,
-                        is_best=True,
-                        rank=rank
-                    )
-                model.train()
-
-            # Checkpoint saving (always overrides latest.pt)
-            if step % cfg.training.checkpoint_every == 0:
+                # If validation is active, evaluate validation loss
+                if val_loader is not None:
+                    model.eval()
+                    val_loss = 0.0
+                    with torch.no_grad():
+                        for val_batch in val_loader:
+                            val_batch = val_batch.to(device)
+                            with torch.amp.autocast(device_type="cuda" if device.startswith("cuda") else "cpu", enabled=use_amp):
+                                t_val = torch.randint(0, diffusion.timesteps, (val_batch.shape[0],), device=device, dtype=torch.long)
+                                loss_val = diffusion.training_loss(unwrapped_model, val_batch, t_val, unwrapped_model)
+                                val_loss += loss_val.item()
+                    val_loss /= len(val_loader)
+                    logger.log(f"--- Validation Loss at step {step}: {val_loss:.4f} ---")
+                    model.train()
+                    
+                    if val_loss < best_loss:
+                        best_loss = val_loss
+                        is_best = True
+                        current_loss = val_loss
+                else:
+                    # If validation is not active, use training loss
+                    if current_loss < best_loss:
+                        best_loss = current_loss
+                        is_best = True
+                
                 save_checkpoint(
                     model=model,
                     optimizer=optimizer,
                     scheduler=scheduler,
                     step=step,
-                    loss=loss.item(),
+                    loss=current_loss,
                     checkpoint_dir=args.checkpoint_dir,
-                    is_best=False,
+                    is_best=is_best,
                     rank=rank
                 )
                 
