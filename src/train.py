@@ -116,7 +116,7 @@ def train(args):
     scheduler = get_lr_scheduler(optimizer, cfg.training.warmup_steps, cfg.training.max_steps)
     
     use_amp = cfg.training.mixed_precision and device.startswith("cuda")
-    scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
     # 5. Handle checkpoint loading if resuming
     step = 0
@@ -145,17 +145,13 @@ def train(args):
             # Map batch to target device (token IDs)
             batch = batch.to(device)
             
-            # Embed token IDs using shared embedding
-            # We get clean embeddings x_0 of shape (B, L, D)
             unwrapped_model = model.module if ddp else model
-            with torch.cuda.amp.autocast(enabled=use_amp):
-                x_0_emb = unwrapped_model.embeddings.token_embeddings(batch)
-                
+            with torch.amp.autocast(device_type="cuda" if device.startswith("cuda") else "cpu", enabled=use_amp):
                 # Sample random diffusion timesteps t ~ U(0, T-1)
                 t = torch.randint(0, diffusion.timesteps, (batch.shape[0],), device=device, dtype=torch.long)
                 
-                # Calculate training loss (x0 prediction MSE)
-                loss = diffusion.training_loss(model, x_0_emb, t)
+                # Calculate training loss (x0 prediction MSE inside DDP forward pass)
+                loss = diffusion.training_loss(model, batch, t, unwrapped_model)
 
             # Backward pass with scaler
             scaler.scale(loss).backward()
@@ -194,11 +190,9 @@ def train(args):
                 with torch.no_grad():
                     for val_batch in val_loader:
                         val_batch = val_batch.to(device)
-                        with torch.cuda.amp.autocast(enabled=use_amp):
-                            x_0_emb_val = unwrapped_model.embeddings.token_embeddings(val_batch)
+                        with torch.amp.autocast(device_type="cuda" if device.startswith("cuda") else "cpu", enabled=use_amp):
                             t_val = torch.randint(0, diffusion.timesteps, (val_batch.shape[0],), device=device, dtype=torch.long)
-                            # Compute validation loss with 0 self-conditioning probability to be deterministic
-                            loss_val = diffusion.training_loss(model, x_0_emb_val, t_val)
+                            loss_val = diffusion.training_loss(model, val_batch, t_val, unwrapped_model)
                             val_loss += loss_val.item()
                 val_loss /= len(val_loader)
                 logger.log(f"--- Validation Loss at step {step}: {val_loss:.4f} ---")

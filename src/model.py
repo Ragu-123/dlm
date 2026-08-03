@@ -76,13 +76,20 @@ class DiffusionTransformer(nn.Module):
         self,
         x_t: torch.Tensor,
         timesteps: torch.Tensor,
-        x_self_cond: Optional[torch.Tensor] = None
-    ) -> torch.Tensor:
+        x_self_cond: Optional[torch.Tensor] = None,
+        input_ids: Optional[torch.Tensor] = None
+    ):
         """
         x_t: (B, L, hidden_dim) - current noisy representations in embedding space
         timesteps: (B,) - current time step index
         x_self_cond: (B, L, hidden_dim) - optional self-conditioning representation
+        input_ids: (B, L) - optional token IDs to track embedding weights gradients in DDP
         """
+        # Embed input_ids inside DDP forward pass if provided
+        x_0_emb = None
+        if input_ids is not None:
+            x_0_emb = self.embeddings.token_embeddings(input_ids)
+
         # 1. Handle self-conditioning if active
         if self.self_conditioning:
             if x_self_cond is None:
@@ -93,6 +100,12 @@ class DiffusionTransformer(nn.Module):
         else:
             x = x_t
             
+        # Add positional embeddings to the hidden states
+        seq_len = x.shape[1]
+        positions = torch.arange(seq_len, dtype=torch.long, device=x.device).unsqueeze(0)
+        pos_emb = self.embeddings.position_embeddings(positions)
+        x = x + pos_emb
+
         # 2. Get sinusoidal time embedding
         time_emb = self.embeddings.time_embeddings(timesteps)
         
@@ -108,4 +121,7 @@ class DiffusionTransformer(nn.Module):
         x = self.ln_f(x)
         pred_x_0 = self.out_proj(x)
         
+        if input_ids is not None:
+            return pred_x_0, x_0_emb
+            
         return pred_x_0

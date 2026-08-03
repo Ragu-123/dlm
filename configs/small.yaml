@@ -20,7 +20,7 @@ training:
   warmup_steps: 1000
   max_steps: 100000
   grad_clip: 1.0
-  gradient_checkpointing: true
+  gradient_checkpointing: false
   mixed_precision: true
 
   checkpoint_every: 2000

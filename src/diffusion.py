@@ -30,25 +30,38 @@ class GaussianDiffusion:
         x_t = sqrt_alphas_cumprod_t * x_0 + sqrt_one_minus_alphas_cumprod_t * noise
         return x_t, noise
 
-    def training_loss(self, model: nn.Module, x_0: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+    def training_loss(
+        self,
+        model: nn.Module,
+        batch: torch.Tensor,
+        t: torch.Tensor,
+        unwrapped_model: nn.Module
+    ) -> torch.Tensor:
         """Compute training loss (MSE of predicting x_0 directly)."""
-        noise = torch.randn_like(x_0)
-        x_t, _ = self.q_sample(x_0, t, noise)
+        # 1. Obtain clean embeddings x_0 without gradients for noising
+        with torch.no_grad():
+            x_0_emb_no_grad = unwrapped_model.embeddings.token_embeddings(batch)
+            
+        # 2. Forward noising process
+        noise = torch.randn_like(x_0_emb_no_grad)
+        x_t, _ = self.q_sample(x_0_emb_no_grad, t, noise)
         
-        # Self-conditioning setup
+        # 3. Self-conditioning setup
         x_self_cond = None
         if self.self_conditioning:
             # During training, with 50% probability, we generate self-conditioning inputs
             if torch.rand([]) < 0.5:
                 with torch.no_grad():
                     # Predict x_0 using zero self-cond first
+                    # Forward returns only pred_x_0 since input_ids is None in self-cond pre-pass to save memory
                     pred_x_0 = model(x_t, t, x_self_cond=None)
                     x_self_cond = pred_x_0.detach()
                     
-        pred_x_0 = model(x_t, t, x_self_cond=x_self_cond)
+        # 4. Predict x_0 and track token embedding gradients in DDP
+        pred_x_0, x_0_emb = model(x_t, t, x_self_cond=x_self_cond, input_ids=batch)
         
         # Loss: mean squared error on predicted clean embedding x_0
-        loss = nn.functional.mse_loss(pred_x_0, x_0)
+        loss = nn.functional.mse_loss(pred_x_0, x_0_emb)
         return loss
 
     def p_mean_variance(
