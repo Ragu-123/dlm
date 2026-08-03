@@ -196,8 +196,8 @@ def train(args):
                 step_loss = 0.0
                 start_time = time.time()
 
-            # Checkpoint saving & best evaluation (every 200 steps)
-            if step % 200 == 0:
+            # Checkpoint saving & best evaluation (every 1000 steps)
+            if step % 1000 == 0:
                 current_loss = loss.item()
                 is_best = False
                 
