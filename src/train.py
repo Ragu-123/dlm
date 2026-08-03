@@ -7,6 +7,7 @@ import torch.nn as nn
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.distributed import init_process_group, destroy_process_group
 
+from tqdm import tqdm
 from src.config import load_config
 from src.noise_schedule import NoiseSchedule
 from src.diffusion import GaussianDiffusion
@@ -130,7 +131,12 @@ def train(args):
     # 6. Main Training loop
     model.train()
     step_loss = 0.0
+    best_loss = float('inf')
     start_time = time.time()
+    
+    progress_bar = None
+    if rank == 0:
+        progress_bar = tqdm(total=cfg.training.max_steps, initial=step, desc="Training")
     
     # We iterate indefinitely (cycling the loader) until max_steps
     epoch = 0
@@ -173,6 +179,10 @@ def train(args):
             step_loss += loss.item()
             step += 1
             
+            if progress_bar is not None:
+                progress_bar.update(1)
+                progress_bar.set_postfix({"loss": f"{loss.item():.4f}", "best": f"{best_loss:.4f}"})
+            
             if step % cfg.training.log_every == 0:
                 avg_loss = step_loss / cfg.training.log_every
                 steps_per_sec = cfg.training.log_every / (time.time() - start_time)
@@ -183,6 +193,21 @@ def train(args):
                     f"LR: {lr:.2e} | "
                     f"Speed: {steps_per_sec:.2f} steps/s"
                 )
+                
+                # If validation is not available, track training loss for best model
+                if val_loader is None:
+                    if avg_loss < best_loss:
+                        best_loss = avg_loss
+                        save_checkpoint(
+                            model=model,
+                            optimizer=optimizer,
+                            scheduler=scheduler,
+                            step=step,
+                            loss=avg_loss,
+                            checkpoint_dir=args.checkpoint_dir,
+                            is_best=True,
+                            rank=rank
+                        )
                 step_loss = 0.0
                 start_time = time.time()
 
@@ -200,9 +225,23 @@ def train(args):
                             val_loss += loss_val.item()
                 val_loss /= len(val_loader)
                 logger.log(f"--- Validation Loss at step {step}: {val_loss:.4f} ---")
+                
+                # Track best validation loss
+                if val_loss < best_loss:
+                    best_loss = val_loss
+                    save_checkpoint(
+                        model=model,
+                        optimizer=optimizer,
+                        scheduler=scheduler,
+                        step=step,
+                        loss=val_loss,
+                        checkpoint_dir=args.checkpoint_dir,
+                        is_best=True,
+                        rank=rank
+                    )
                 model.train()
 
-            # Checkpoint saving
+            # Checkpoint saving (always overrides latest.pt)
             if step % cfg.training.checkpoint_every == 0:
                 save_checkpoint(
                     model=model,
@@ -211,10 +250,14 @@ def train(args):
                     step=step,
                     loss=loss.item(),
                     checkpoint_dir=args.checkpoint_dir,
+                    is_best=False,
                     rank=rank
                 )
                 
         epoch += 1
+
+    if progress_bar is not None:
+        progress_bar.close()
 
     logger.log("Training complete!")
     if ddp:

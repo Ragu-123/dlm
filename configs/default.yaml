@@ -14,7 +14,7 @@ diffusion:
   self_conditioning: true
 
 training:
-  batch_size: 64            # per-GPU batch size
+  batch_size: 128            # per-GPU batch size
   learning_rate: 1.0e-4
   weight_decay: 0.01
   warmup_steps: 2000

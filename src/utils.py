@@ -31,13 +31,13 @@ def save_checkpoint(
     step: int,
     loss: float,
     checkpoint_dir: str,
+    is_best: bool = False,
     rank: int = 0
 ):
     if rank != 0:
         return
         
     os.makedirs(checkpoint_dir, exist_ok=True)
-    checkpoint_path = os.path.join(checkpoint_dir, f"model_step_{step}.pt")
     latest_path = os.path.join(checkpoint_dir, "latest.pt")
     
     # Extract underlying module if model is wrapped in DDP
@@ -51,10 +51,15 @@ def save_checkpoint(
         "loss": loss
     }
     
-    # Save the numbered checkpoint and link to latest
-    torch.save(state, checkpoint_path)
+    # Save the latest checkpoint
     torch.save(state, latest_path)
-    print(f"Checkpoint saved to {checkpoint_path}")
+    print(f"Latest checkpoint saved to {latest_path} (step {step}, loss {loss:.4f})")
+    
+    # If this is the best checkpoint so far, save to best.pt
+    if is_best:
+        best_path = os.path.join(checkpoint_dir, "best.pt")
+        torch.save(state, best_path)
+        print(f"Best checkpoint saved to {best_path} (step {step}, loss {loss:.4f})")
 
 def load_checkpoint(
     checkpoint_path: str,
