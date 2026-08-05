@@ -27,7 +27,8 @@ def sample(args):
     diffusion = GaussianDiffusion(
         schedule=schedule,
         prediction=cfg.diffusion.prediction,
-        self_conditioning=cfg.diffusion.self_conditioning
+        self_conditioning=cfg.diffusion.self_conditioning,
+        cfg_scale=getattr(args, 'cfg_scale', getattr(cfg.diffusion, 'cfg_scale', 1.0))
     )
     
     model = DiffusionTransformer(
@@ -39,24 +40,34 @@ def sample(args):
         dropout=cfg.model.dropout,
         max_seq_len=cfg.model.max_seq_len,
         self_conditioning=cfg.diffusion.self_conditioning,
-        gradient_checkpointing=False  # No grad checkpointing during inference
+        gradient_checkpointing=False,  # No grad checkpointing during inference
+        cfg_dropout_prob=getattr(cfg.diffusion, 'cfg_dropout_prob', 0.1)
     ).to(device)
 
     # Load weights
     load_checkpoint(args.checkpoint, model, device=device)
     model.eval()
 
-    # 3. Ancestral sampling loop
+    # 3. Ancestral sampling loop with CFG
     # Shape of generation: (num_samples, max_seq_len, hidden_dim)
     shape = (args.num_samples, cfg.model.max_seq_len, cfg.model.hidden_dim)
     print(f"Generating {args.num_samples} samples of length {cfg.model.max_seq_len}...")
+    print(f"Using CFG scale: {diffusion.cfg_scale}")
     
     with torch.no_grad():
-        x_0_emb = diffusion.p_sample_loop(model, shape, device)
+        x_0_emb = diffusion.p_sample_loop(model, shape, device, cfg_scale=diffusion.cfg_scale, progress_bar=True)
         
-        # Round the continuous embeddings back to discrete tokens
-        token_embeddings = model.get_token_embeddings()
-        token_ids = diffusion.round_to_tokens(x_0_emb, token_embeddings)
+        # Convert logits to tokens directly (better than nearest-neighbor)
+        # Get final logits from the model
+        pred_logits = model(x_0_emb, torch.zeros(args.num_samples, dtype=torch.long, device=device), x_self_cond=None, cfg_drop=False)
+        probs = torch.softmax(pred_logits, dim=-1)
+        
+        # Sample from the distribution (or take argmax for deterministic output)
+        if args.temperature > 0:
+            probs = probs / args.temperature
+            token_ids = torch.multinomial(probs.view(-1, cfg.model.vocab_size), num_samples=1).view(args.num_samples, cfg.model.max_seq_len)
+        else:
+            token_ids = torch.argmax(probs, dim=-1)
 
     # 4. Decode token IDs to text using tiktoken
     try:
@@ -80,6 +91,8 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", type=str, required=True, help="Path to model checkpoint .pt file")
     parser.add_argument("--num_samples", type=int, default=5, help="Number of sequences to generate")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument("--temperature", type=float, default=1.0, help="Sampling temperature (0 = argmax)")
+    parser.add_argument("--cfg_scale", type=float, default=None, help="Classifier-free guidance scale (overrides config)")
     
     args = parser.parse_args()
     sample(args)

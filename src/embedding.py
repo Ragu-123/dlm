@@ -7,8 +7,12 @@ class TimestepEmbedding(nn.Module):
         super().__init__()
         self.hidden_dim = hidden_dim
         # We project sinusoidal embeddings to hidden_dim
+        # half_dim is used for the sinusoidal part (sin + cos gives 2*half_dim)
+        half_dim = hidden_dim // 8  # This gives us hidden_dim//4 total after sin+cos
+        emb_dim = half_dim * 2  # sin + cos
+        
         self.mlp = nn.Sequential(
-            nn.Linear(hidden_dim // 4, hidden_dim),
+            nn.Linear(emb_dim, hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, hidden_dim),
         )
@@ -21,11 +25,32 @@ class TimestepEmbedding(nn.Module):
         emb = timesteps.float().unsqueeze(1) * emb.unsqueeze(0)
         emb = torch.cat([torch.sin(emb), torch.cos(emb)], dim=1)  # shape: (B, hidden_dim // 4)
         
-        # If dimension mismatch due to odd dimension, pad
-        if emb.shape[1] < self.hidden_dim // 4:
-            emb = nn.functional.pad(emb, (0, self.hidden_dim // 4 - emb.shape[1]))
-            
         return self.mlp(emb)  # shape: (B, hidden_dim)
+
+
+class AdaLN(nn.Module):
+    """Adaptive Layer Normalization for time conditioning."""
+    def __init__(self, hidden_dim: int):
+        super().__init__()
+        self.ln = nn.LayerNorm(hidden_dim)
+        self.ada_lin = nn.Linear(hidden_dim, 6 * hidden_dim)  # scale, shift, gate for attn and ffn
+        
+    def forward(self, x: torch.Tensor, time_emb: torch.Tensor) -> tuple:
+        # x: (B, L, D), time_emb: (B, D)
+        B, L, D = x.shape
+        
+        # Get modulation parameters
+        mod = self.ada_lin(time_emb)  # (B, 6D)
+        mod = mod.view(B, 1, 6, D)  # (B, 1, 6, D)
+        
+        # Split into components
+        gamma_1, beta_1, alpha_1 = mod[:, :, 0], mod[:, :, 1], mod[:, :, 2]  # for attention
+        gamma_2, beta_2, alpha_2 = mod[:, :, 3], mod[:, :, 4], mod[:, :, 5]  # for FFN
+        
+        # Apply adaLN to input
+        x_norm = self.ln(x)  # (B, L, D)
+        
+        return x_norm, gamma_1, beta_1, alpha_1, gamma_2, beta_2, alpha_2
 
 class DLMEmbedding(nn.Module):
     def __init__(self, vocab_size: int, hidden_dim: int, max_seq_len: int):
