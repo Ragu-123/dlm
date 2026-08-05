@@ -58,7 +58,8 @@ def train(args):
     diffusion = GaussianDiffusion(
         schedule=schedule,
         prediction=cfg.diffusion.prediction,
-        self_conditioning=cfg.diffusion.self_conditioning
+        self_conditioning=cfg.diffusion.self_conditioning,
+        cfg_scale=getattr(cfg.diffusion, 'cfg_scale', 1.0)
     )
     
     model = DiffusionTransformer(
@@ -70,7 +71,8 @@ def train(args):
         dropout=cfg.model.dropout,
         max_seq_len=cfg.model.max_seq_len,
         self_conditioning=cfg.diffusion.self_conditioning,
-        gradient_checkpointing=cfg.training.gradient_checkpointing
+        gradient_checkpointing=cfg.training.gradient_checkpointing,
+        cfg_dropout_prob=getattr(cfg.diffusion, 'cfg_dropout_prob', 0.1)
     ).to(device)
 
     logger.log(get_parameter_count(model))
@@ -159,8 +161,9 @@ def train(args):
                 # Sample random diffusion timesteps t ~ U(0, T-1)
                 t = torch.randint(0, diffusion.timesteps, (batch.shape[0],), device=device, dtype=torch.long)
                 
-                # Calculate training loss (x0 prediction MSE inside DDP forward pass)
-                loss = diffusion.training_loss(model, batch, t, unwrapped_model)
+                # Calculate training loss (cross-entropy over vocabulary)
+                cfg_dropout_prob = getattr(cfg.diffusion, 'cfg_dropout_prob', 0.1)
+                loss = diffusion.training_loss(model, batch, t, unwrapped_model, cfg_dropout_prob=cfg_dropout_prob)
 
             # Backward pass with scaler
             scaler.scale(loss).backward()
@@ -210,7 +213,8 @@ def train(args):
                             val_batch = val_batch.to(device)
                             with torch.amp.autocast(device_type="cuda" if device.startswith("cuda") else "cpu", enabled=use_amp):
                                 t_val = torch.randint(0, diffusion.timesteps, (val_batch.shape[0],), device=device, dtype=torch.long)
-                                loss_val = diffusion.training_loss(unwrapped_model, val_batch, t_val, unwrapped_model)
+                                cfg_dropout_prob = getattr(cfg.diffusion, 'cfg_dropout_prob', 0.1)
+                                loss_val = diffusion.training_loss(unwrapped_model, val_batch, t_val, unwrapped_model, cfg_dropout_prob=cfg_dropout_prob)
                                 val_loss += loss_val.item()
                     val_loss /= len(val_loader)
                     logger.log(f"--- Validation Loss at step {step}: {val_loss:.4f} ---")

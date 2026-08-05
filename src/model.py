@@ -1,15 +1,19 @@
 import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
-from typing import Optional
-from src.embedding import DLMEmbedding
+from typing import Optional, Tuple
+from src.embedding import DLMEmbedding, AdaLN
 
 class TransformerBlock(nn.Module):
     def __init__(self, hidden_dim: int, num_heads: int, ffn_dim: int, dropout: float):
         super().__init__()
-        self.ln1 = nn.LayerNorm(hidden_dim)
+        self.hidden_dim = hidden_dim
+        
+        # Adaptive LayerNorm for time conditioning (replaces separate ln1, ln2)
+        self.adaLN = AdaLN(hidden_dim)
+        
         self.attn = nn.MultiheadAttention(embed_dim=hidden_dim, num_heads=num_heads, dropout=dropout, batch_first=True)
-        self.ln2 = nn.LayerNorm(hidden_dim)
+        
         self.ffn = nn.Sequential(
             nn.Linear(hidden_dim, ffn_dim),
             nn.SiLU(),
@@ -20,17 +24,25 @@ class TransformerBlock(nn.Module):
 
     def forward(self, x: torch.Tensor, time_emb: torch.Tensor) -> torch.Tensor:
         # x: (B, L, hidden_dim), time_emb: (B, hidden_dim)
-        t_unsqueezed = time_emb.unsqueeze(1)
         
-        # Self attention block
-        x_norm = self.ln1(x)
-        # Inject time embedding to norm query/key/value or add to hidden states
-        attn_out, _ = self.attn(x_norm + t_unsqueezed, x_norm + t_unsqueezed, x_norm)
-        x = x + self.dropout(attn_out)
+        # Get normalized input and modulation parameters
+        x_norm, gamma_1, beta_1, alpha_1, gamma_2, beta_2, alpha_2 = self.adaLN(x, time_emb)
         
-        # FFN block
-        ffn_out = self.ffn(self.ln2(x) + t_unsqueezed)
-        x = x + self.dropout(ffn_out)
+        # Apply attention with adaptive modulation
+        # x_mod = (1 + gamma_1) * x_norm + beta_1
+        x_attn = (1 + gamma_1) * x_norm + beta_1
+        attn_out, _ = self.attn(x_attn, x_attn, x_attn)
+        
+        # Apply gating and residual
+        x = x + alpha_1 * self.dropout(attn_out)
+        
+        # Apply FFN with adaptive modulation
+        x_norm2, _, _, _, gamma_2, beta_2, alpha_2 = self.adaLN(x, time_emb)
+        x_ffn = (1 + gamma_2) * x_norm2 + beta_2
+        ffn_out = self.ffn(x_ffn)
+        
+        # Apply gating and residual
+        x = x + alpha_2 * self.dropout(ffn_out)
         
         return x
 
@@ -45,12 +57,15 @@ class DiffusionTransformer(nn.Module):
         dropout: float,
         max_seq_len: int,
         self_conditioning: bool = True,
-        gradient_checkpointing: bool = False
+        gradient_checkpointing: bool = False,
+        cfg_dropout_prob: float = 0.1  # Classifier-free guidance dropout
     ):
         super().__init__()
         self.self_conditioning = self_conditioning
         self.gradient_checkpointing = gradient_checkpointing
         self.hidden_dim = hidden_dim
+        self.vocab_size = vocab_size
+        self.cfg_dropout_prob = cfg_dropout_prob
         
         # Embeddings
         self.embeddings = DLMEmbedding(vocab_size, hidden_dim, max_seq_len)
@@ -66,17 +81,18 @@ class DiffusionTransformer(nn.Module):
         ])
         
         self.ln_f = nn.LayerNorm(hidden_dim)
-        # Linear layer to predict x_0
-        self.out_proj = nn.Linear(hidden_dim, hidden_dim)
-
+        # Linear layer to predict logits over vocabulary (not just hidden dim)
+        self.out_proj = nn.Linear(hidden_dim, vocab_size)
+        
     def get_token_embeddings(self) -> nn.Parameter:
         return self.embeddings.token_embeddings.weight
-
+    
     def forward(
         self,
         x_t: torch.Tensor,
         timesteps: torch.Tensor,
         x_self_cond: Optional[torch.Tensor] = None,
+        cfg_drop: bool = False,  # For classifier-free guidance
     ) -> torch.Tensor:
         """
         Predict x_0 from noisy x_t at given timesteps.
@@ -84,9 +100,15 @@ class DiffusionTransformer(nn.Module):
         x_t: (B, L, hidden_dim) - current noisy representations in embedding space
         timesteps: (B,) - current time step index
         x_self_cond: (B, L, hidden_dim) - optional self-conditioning representation
+        cfg_drop: bool - if True, apply CFG dropout (null condition)
         
-        Returns: pred_x_0 (B, L, hidden_dim)
+        Returns: pred_logits (B, L, vocab_size) - logits over vocabulary
         """
+        # Apply CFG dropout: randomly drop time conditioning
+        if cfg_drop and self.training:
+            # Set timesteps to -1 (special "null" timestep) for CFG
+            timesteps = torch.full_like(timesteps, -1)
+        
         # 1. Handle self-conditioning if active
         if self.self_conditioning:
             if x_self_cond is None:
@@ -114,8 +136,8 @@ class DiffusionTransformer(nn.Module):
             else:
                 x = block(x, time_emb)
                 
-        # 4. Final projection to output predicted x_0
+        # 4. Final projection to output vocabulary logits
         x = self.ln_f(x)
-        pred_x_0 = self.out_proj(x)
+        pred_logits = self.out_proj(x)
         
-        return pred_x_0
+        return pred_logits
